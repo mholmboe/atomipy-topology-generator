@@ -194,26 +194,34 @@ def itp(atoms, Box=None, file_path=None, molecule_name=None, nrexcl=1, comment=N
     # If split_system is True and as_top is True, split the system
     if split_system and as_top:
         import os
-        # 1. Separate mineral and solvent/ion atoms
-        mineral_atoms = [atom for atom in atoms if not is_solvent_or_ion(atom)]
-        solvent_or_ion_atoms = [atom for atom in atoms if is_solvent_or_ion(atom)]
-        
-        # Dynamically assign correct contiguous molids to ensure they never lump together
+        # 1. Separate mineral and solvent/ion atoms. Work on COPIES so the caller's
+        #    atom dicts are never mutated (molid/index are reassigned below).
+        mineral_atoms = [dict(atom) for atom in atoms if not is_solvent_or_ion(atom)]
+        solvent_or_ion_atoms = [dict(atom) for atom in atoms if is_solvent_or_ion(atom)]
+
+        # Mineral is written as a single moleculetype (MIN).
         for a in mineral_atoms:
             a['molid'] = 1
-            
-        curr_molid = 2
-        prev_resname = None
-        prev_resnum = None
+
+        # Give each solvent/ion MOLECULE its own contiguous molid. Group by the atoms'
+        # EXISTING per-molecule molid (ap.solvate / ap.ionize assign one molid per
+        # water/ion) — falling back to a resname change. The previous code keyed only
+        # on (resname, resnum); freshly solvated water carries no resnum (defaults to
+        # 1) and a single resname, so every water collapsed into one molecule and
+        # [ molecules ] showed "SOL 1" instead of "SOL N".
+        curr_molid = 1
+        _sentinel = object()
+        prev_src_molid = _sentinel
+        prev_resname = _sentinel
         for a in solvent_or_ion_atoms:
+            src_molid = a.get('molid')
             resname = a.get('resname', 'SOL')
-            resnum = a.get('resnum', 1)
-            if resname != prev_resname or resnum != prev_resnum:
+            if src_molid != prev_src_molid or resname != prev_resname:
                 curr_molid += 1
+                prev_src_molid = src_molid
                 prev_resname = resname
-                prev_resnum = resnum
             a['molid'] = curr_molid
-            
+
         # Re-construct atoms list in the exact reordered order (mineral first, then solvent/ions)
         atoms = mineral_atoms + solvent_or_ion_atoms
         
@@ -762,7 +770,7 @@ def itp(atoms, Box=None, file_path=None, molecule_name=None, nrexcl=1, comment=N
                 _ff.write('[ angletypes ]\n')
                 _ff.write(';i      j       k\tfunc\tth0\tcth\n')
                 _ff.write('H       Oh      Alo     1       110.0   125.52  ; Al(oct)-O-H\n')
-                _ff.write('H       Oh      Mgo     1       110.0   125.52  ; Mg(oct)-O-H\n')
+                _ff.write('H       Oh      Mgo     1       110.0   50.208  ; Mg(oct)-O-H (Pouvreau 2017, k = 6 kcal/mol/rad^2)\n')
                 _ff.write('Hw      Ow      Hw      1       109.47  383.0   ; H-O-H water\n')
                 _ff.write('\n')
 
@@ -882,75 +890,23 @@ def psf(atoms, Box=None, file_path=None, segid=None, rmaxH=1.2, rmaxM=2.45,
         Bond_index = [bond for bond in Bond_index if int(bond[0]) in ind_H or int(bond[1]) in ind_H]
         print(f"write_psf: Filtered to {len(Bond_index)} hydrogen bonds (from {total_bonds} total bonds)")
     
-    # Filter Angle_index to only include angles defined in the force field parameters (e.g. MINFF/CLAYFF)
-    if Angle_index is not None and len(Angle_index) > 0:
-        import os
-        if prm_path is not None:
-            prm_candidates = [
-                prm_path,
-                os.path.join(os.path.dirname(__file__), 'ffparams', prm_path),
-                os.path.join(os.path.dirname(__file__), 'ffparams', os.path.basename(prm_path)),
-                os.path.basename(prm_path)
-            ]
-        else:
-            # Auto-detect if CLAYFF is being used based on CLAYFF-specific atom types
-            is_clayff = any(atom.get('fftype', '').startswith('Ohmg') or 
-                            atom.get('fftype', '').startswith('Oalh') or 
-                            atom.get('fftype', '') == 'Ob' or 
-                            atom.get('fftype', '') == 'Oh' for atom in atoms)
-            prm_file_default = 'par_clayff.prm' if is_clayff else 'par_minff.prm'
-            prm_candidates = [
-                os.path.join(os.path.dirname(__file__), 'ffparams', prm_file_default),
-                os.path.join(os.path.dirname(__file__), prm_file_default),
-                prm_file_default,
-                os.path.join(os.path.dirname(__file__), 'ffparams', 'par_minff.prm'),
-                os.path.join(os.path.dirname(__file__), 'par_minff.prm'),
-                'par_minff.prm'
-            ]
-        
-        prm_resolved_path = next((p for p in prm_candidates if os.path.exists(p)), None)
-        valid_angles = set()
-        if prm_resolved_path:
-            try:
-                print(f"write_psf: Filtering angles against parameter file: {prm_resolved_path}")
-                in_angles = False
-                with open(prm_resolved_path, 'r', encoding='utf-8') as prm_f:
-                    for prm_line in prm_f:
-                        prm_line = prm_line.strip()
-                        if not prm_line or prm_line.startswith('!'):
-                            continue
-                        if prm_line.upper().startswith('ANGLES'):
-                            in_angles = True
-                            continue
-                        if prm_line.upper().startswith('DIHEDRALS') or prm_line.upper().startswith('IMPROPER') or prm_line.upper().startswith('NONBONDED'):
-                            in_angles = False
-                            continue
-                        if in_angles:
-                            parts = prm_line.split()
-                            if len(parts) >= 3:
-                                t1, t2, t3 = parts[0].upper(), parts[1].upper(), parts[2].upper()
-                                valid_angles.add((t1, t2, t3))
-                                valid_angles.add((t3, t2, t1))
-            except Exception as e:
-                print(f"write_psf: Warning - Failed to parse parameter file: {e}")
-        
-        if valid_angles:
-            total_angles = len(Angle_index)
-            filtered_angles = []
-            for angle in Angle_index:
-                a1, a2, a3 = int(angle[0]), int(angle[1]), int(angle[2])
-                type1 = (atoms[a1].get('fftype') or atoms[a1].get('type') or 'X').upper()
-                type2 = (atoms[a2].get('fftype') or atoms[a2].get('type') or 'X').upper()
-                type3 = (atoms[a3].get('fftype') or atoms[a3].get('type') or 'X').upper()
-                if (type1, type2, type3) in valid_angles:
-                    filtered_angles.append(angle)
-            Angle_index = filtered_angles
-            print(f"write_psf: Filtered to {len(Angle_index)} valid MINFF angles (from {total_angles} total angles)")
-        else:
-            # Fallback: keep only angles with at least one hydrogen atom
-            total_angles = len(Angle_index)
-            Angle_index = [angle for angle in Angle_index if int(angle[0]) in ind_H or int(angle[1]) in ind_H or int(angle[2]) in ind_H]
-            print(f"write_psf: Fallback filtering to {len(Angle_index)} hydrogen-containing angles (from {total_angles} total angles)")
+    # Keep ALL geometrically generated angles. This matches the .itp and
+    # LAMMPS .data exporters and the MATLAB write_minff_itp.m reference, all of
+    # which emit the complete angle topology.
+    #
+    # Earlier versions filtered Angle_index against an explicit CHARMM-style
+    # angle-triplet whitelist parsed from a .prm file. For rule-based
+    # MINFF/CLAYFF angle generation that whitelist does not enumerate the
+    # geometric triples, so it silently dropped angles — and with the
+    # auto-detected par_clayff.prm on a MINFF structure it dropped EVERY angle
+    # (including the H-O-H bends on di-hydroxyl edge oxygens such as Oalhh).
+    # The PSF therefore now carries the full angle topology; per-triple force
+    # constants live in the NAMD parameter file, not the PSF. The optional
+    # max_angle trans-filter below still applies. prm_path is accepted for
+    # backward compatibility but no longer removes angles.
+    if prm_path is not None:
+        print("write_psf: prm_path is accepted for compatibility but no longer "
+              "filters angles; all generated angles are written.")
 
     # Filter Angle_index by max_angle if specified
     if max_angle is not None and Angle_index is not None and len(Angle_index) > 0:
@@ -1192,6 +1148,7 @@ def lmp(atoms, Box=None, file_path=None, forcefield=None, rmaxH=1.2, rmaxM=2.45,
     kbH = 441050 / (2 * 4.184 * 10**2)  # For H bonds
     kbM = 0 / (2 * 4.184 * 10**2)       # For other bonds
     KANGLE_H = 125.52 / (2 * 4.184)     # For angles with H
+    KANGLE_H_MG = 50.208 / (2 * 4.184)  # Mg-O-H (Pouvreau et al. 2017: k = 6 kcal/mol/rad^2)
     KANGLE_M = KANGLE / (2 * 4.184)     # For other angles (from KANGLE parameter)
     ANGLE_H = 110                       # Angle value for H-containing angles
 
@@ -1475,20 +1432,26 @@ def lmp(atoms, Box=None, file_path=None, forcefield=None, rmaxH=1.2, rmaxM=2.45,
                 type1_lower = type1.lower()
                 type2_lower = type2.lower()
                 type3_lower = type3.lower()
-                
-                is_water_angle = (type2_lower.startswith('ow') and 
+
+                # Count hydrogens in the triple. A central O carrying TWO H
+                # (H-Oalhh-H, H-Omhh-H, ... or explicit water Hw-Ow-Hw) is a
+                # water-like H-O-H bend and must use the SPC/water constants
+                # (theta0=109.47, k=383 kJ -> 45.77 kcal), NOT the generic
+                # single-H hydroxyl (M-O-H) parameters. See angle_parameters().
+                h_count = sum(1 for t in (type1, type2, type3) if t[:1].upper() == 'H')
+                is_water_angle = (h_count == 2) or (type2_lower.startswith('ow') and
                                  (type1_lower.startswith('hw') or type3_lower.startswith('hw')))
-                
+
                 if is_water_angle:
                     k = KANGLE_WAT
                     theta0 = ANGLE_WAT
                 elif has_h:
-                    k = KANGLE_H
+                    k = KANGLE_H_MG if any(t.startswith('Mg') for t in (type1, type2, type3)) else KANGLE_H
                     theta0 = ANGLE_H
                 else:
                     k = KANGLE_M
                     theta0 = avg
-                
+
                 # Add label for bimodal types
                 if is_bimodal:
                     label = "cis" if avg < 120 else "trans"
@@ -1525,15 +1488,21 @@ def lmp(atoms, Box=None, file_path=None, forcefield=None, rmaxH=1.2, rmaxM=2.45,
                 type1_lower = type1.lower()
                 type2_lower = type2.lower()
                 type3_lower = type3.lower()
-                
-                is_water_angle = (type2_lower.startswith('ow') and 
+
+                # Count hydrogens in the triple. A central O carrying TWO H
+                # (H-Oalhh-H, H-Omhh-H, ... or explicit water Hw-Ow-Hw) is a
+                # water-like H-O-H bend and must use the SPC/water constants
+                # (theta0=109.47, k=383 kJ -> 45.77 kcal), NOT the generic
+                # single-H hydroxyl (M-O-H) parameters. See angle_parameters().
+                h_count = sum(1 for t in (type1, type2, type3) if t[:1].upper() == 'H')
+                is_water_angle = (h_count == 2) or (type2_lower.startswith('ow') and
                                  (type1_lower.startswith('hw') or type3_lower.startswith('hw')))
-                
+
                 if is_water_angle:
                     k = KANGLE_WAT
                     theta0 = ANGLE_WAT
                 elif has_h:
-                    k = KANGLE_H
+                    k = KANGLE_H_MG if any(t.startswith('Mg') for t in (type1, type2, type3)) else KANGLE_H
                     theta0 = ANGLE_H
                 else:
                     k = KANGLE_M
