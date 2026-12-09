@@ -477,7 +477,7 @@ def _build_mineral_itp(atoms_in: list, box: Optional[list]) -> dict:
     def _is_metal(ff): return bool(ff) and not _is_o(ff) and not _is_h(ff) and ff != 'Fs'
 
     ang_ai, ang_aj, ang_ak, ang_c0, ang_c1, ang_cat = [], [], [], [], [], []
-    n_metal = n_moh = 0
+    n_metal = n_moh = n_water = 0
     if Angle_index is not None and len(Angle_index) > 0:
         for an in Angle_index:
             ai, aj, ak = int(an[0]), int(an[1]), int(an[2])
@@ -495,8 +495,17 @@ def _build_mineral_itp(atoms_in: list, box: Optional[list]) -> dict:
                     continue                                  # genuine O-M-O / M-O-M only
                 c0, c1 = f'{theta0:.2f}', ''                  # c1 (Ka) filled at write time
                 n_metal += 1
+            elif cat == 'water':
+                # H-O-H bend on a di-hydroxyl edge oxygen (Oalhh/Omhh/...): a
+                # water-like OH2 on a terminating metal. It IS a mineral angle,
+                # so keep it with the SPC/water constants (θ0=109.47, k=383),
+                # exactly as write_top.itp() does. Guard: centre O, both ends H.
+                if not (_is_o(t2) and _is_h(t1) and _is_h(t3)):
+                    continue                                  # genuine H-O-H only
+                c0, c1 = f'{theta0:.2f}', f'{ktheta:.3f}'     # 109.47 / 383, fixed
+                n_water += 1
             else:
-                continue                                      # water/other not in mineral itp
+                continue                                      # other not in mineral itp
             ang_ai.append(local_idx[ai]); ang_aj.append(local_idx[aj]); ang_ak.append(local_idx[ak])
             ang_c0.append(c0); ang_c1.append(c1); ang_cat.append(cat)
 
@@ -547,12 +556,12 @@ def _build_mineral_itp(atoms_in: list, box: Optional[list]) -> dict:
             'ak':       ang_ak,
             'funct':    [1] * len(ang_ai),
             'c0':       ang_c0,                # θ0 (deg): scanned for metal, standard for M-O-H
-            'c1':       ang_c1,                # k: standard for M-O-H; '' for metal (Ka at write)
-            'category': ang_cat,               # 'metal' or 'moh'
+            'c1':       ang_c1,                # k: standard for M-O-H/H-O-H; '' for metal (Ka at write)
+            'category': ang_cat,               # 'metal', 'moh' or 'water'
         } if ang_ai else {}
     }
     print(f"  _build_mineral_itp: {len(filtered_bonds)} bonded pairs, "
-          f"{n_metal} metal (O-M-O/M-O-M) + {n_moh} M-O-H angles available")
+          f"{n_metal} metal (O-M-O/M-O-M) + {n_moh} M-O-H + {n_water} H-O-H angles available")
     return itp
 
 
@@ -958,6 +967,37 @@ def _hoist_organic_atomtypes(organic_itps, out_top_dir):
     return atomtype_lines, include_names
 
 
+def _mol_sequence_with_nucleic(atoms, nucleic):
+    """Auto ``[ molecules ]`` sequence when nucleic-acid chains are present.
+
+    The generic classifier knows nothing about DNA/RNA residue names, so the chains
+    are recognised here by the residue names of the ``write_nucleic_merge_files``
+    result and named after its ``molnames`` (one molecule per chain, in order). Every
+    other run of atoms (mineral, water, ions, organics) is classified as usual.
+    """
+    from itertools import groupby
+    from .composition import get_mol_sequence
+    nres = set(nucleic.get('resnames', ()))
+    molnames = list(nucleic['molnames'])
+    seq, used = [], 0
+    for is_na, run in groupby(atoms, key=lambda a: a.get('resname') in nres):
+        run = list(run)
+        if not is_na:
+            seq.extend(get_mol_sequence(run))
+            continue
+        n_chains = len({a.get('molid') for a in run})
+        if used + n_chains > len(molnames):
+            raise ValueError(
+                f'{used + n_chains} nucleic-acid molecules found in the atoms but '
+                f'nucleic["molnames"] lists {len(molnames)}')
+        seq.extend((nm, 1) for nm in molnames[used:used + n_chains])
+        used += n_chains
+    if used != len(molnames):
+        raise ValueError(f'nucleic["molnames"] lists {len(molnames)} chains but the atoms '
+                         f'contain {used}')
+    return seq
+
+
 def write_merged_top(
     atoms_merged: AtomList,
     itp_merged:   ITPDict,
@@ -989,6 +1029,10 @@ def write_merged_top(
     # a shared '#ifdef POSRES'. Every mineral atom is restrained, so a single -DPOSRES at
     # grompp freezes all mineral slabs. Set None to omit the block entirely.
     posres_fc: Optional[float] = 1000.0,
+    # DNA/RNA chains to merge in, as returned by nucleic_top.write_nucleic_merge_files()
+    # (written into the same directory as out_top). Their renamed AMBER atom/bonded types
+    # are #included before any [ moleculetype ] and their chain .itp files after the mineral.
+    nucleic: Optional[dict] = None,
 ) -> None:
     """
     Write a self-contained GROMACS .top file and a .gro coordinate file for a
@@ -1064,7 +1108,9 @@ def write_merged_top(
               f"({len(mol_counts)} entries, {sum(c for _, c in mol_counts)} molecules) "
               f"in place of the auto-detected {len(_auto)} entries.")
     else:
-        mol_counts: List[Tuple[str, int]] = get_mol_sequence(atoms_merged)
+        mol_counts: List[Tuple[str, int]] = (
+            _mol_sequence_with_nucleic(atoms_merged, nucleic) if nucleic
+            else get_mol_sequence(atoms_merged))
 
         # Reconcile the mineral [ molecules ] counts with the actual mineral moleculetypes.
         # The mineral is written as ONE moleculetype per component (each a single instance
@@ -1156,6 +1202,12 @@ def write_merged_top(
                     f.write(_l + '\n')
                 f.write('\n')
 
+        # Nucleic-acid (AMBER, e.g. OL24) atomtypes + bonded types, renamed where they
+        # clash with min.ff. Must also precede every [ moleculetype ].
+        if nucleic:
+            f.write('; Nucleic-acid (AMBER) atom/bonded types\n')
+            f.write(f'#include "{nucleic["types"]}"\n\n')
+
         # Mineral moleculetype(s): one self-contained .itp per slab, #included like the
         # water/ion topologies (local 1-based indexing + a shared '#ifdef POSRES' block).
         if has_mineral:
@@ -1173,6 +1225,13 @@ def write_merged_top(
             f.write('; Organic molecule topologies\n')
             for oitp in _organic_includes:
                 f.write(f'#include "{os.path.basename(oitp)}"\n')
+            f.write('\n')
+
+        # Nucleic-acid chain topologies (types renamed; parameters in the types file)
+        if nucleic:
+            f.write('; Nucleic-acid chains\n')
+            for _nitp in nucleic['itps']:
+                f.write(f'#include "{_nitp}"\n')
             f.write('\n')
 
         # Water model
