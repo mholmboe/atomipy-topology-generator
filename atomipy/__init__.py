@@ -145,6 +145,7 @@ reduce_supercell = replicate.reduce_supercell
 from . import move
 translate = move.translate
 rotate = move.rotate
+rotate_system = move.rotate_system
 place = move.place
 center = move.center
 bend = move.bend
@@ -164,6 +165,7 @@ remove = build.remove
 delete_sites = build.delete_sites
 fuse_atoms = build.fuse_atoms
 ionize = build.ionize
+ionize_into_solvent = build.ionize_into_solvent
 insert = build.insert
 add_H_atom = build.add_H_atom
 adjust_H_atom = build.adjust_H_atom
@@ -245,7 +247,7 @@ except ImportError:
     pass
 
 # ===== Miller-plane geometry =====
-from .miller import miller_planes, d_spacing, cut_miller, cut_planes, hkil_to_hkl
+from .miller import miller_planes, d_spacing, cut_miller, cut_planes, hkil_to_hkl, build_platelet
 
 # ===== Lattice / unit-cell builder =====
 from .lattice import build_cell, make_lattice, lattice_types
@@ -256,6 +258,10 @@ from .shapes import cut_sphere, cut_cylinder
 # ===== Surface / slab builder =====
 from .surface import make_slab
 
+# Nucleic-acid (DNA/RNA) helix builder + periodic-aware GROMACS topologies
+from .nucleic import build_nucleic, nucleic_forms, complement as nucleic_complement
+from .nucleic_top import write_nucleic_itp, write_nucleic_gmx
+
 # ===== OpenMM Interface =====
 try:
     from .openmm_interface import load_minff_into_openmm
@@ -263,7 +269,7 @@ except ImportError:
     pass
 
 # Version information
-__version__ = "1.1"
+__version__ = "1.1.1"
 
 # Expose key functions at the package level
 __all__ = [
@@ -281,8 +287,8 @@ __all__ = [
     'cartesian_to_fractional', 'fractional_to_cartesian', 'wrap', 'wrap_coordinates',
     'triclinic_to_orthogonal', 'orthogonal_to_triclinic', 'get_orthogonal_box', 'get_cell_vectors',
     'direct_cartesian_to_fractional', 'direct_fractional_to_cartesian',
-    'replicate_system', 'translate', 'rotate', 'place', 'center', 'update', 'scale', 'bend',
-    'substitute', 'molecule', 'merge', 'slice', 'fit_box', 'remove', 'delete_sites', 'fuse_atoms', 'solvate', 'ionize', 'insert',
+    'replicate_system', 'translate', 'rotate', 'rotate_system', 'place', 'center', 'update', 'scale', 'bend',
+    'substitute', 'molecule', 'merge', 'slice', 'fit_box', 'remove', 'delete_sites', 'fuse_atoms', 'solvate', 'ionize', 'ionize_into_solvent', 'insert',
     'add_H_atom', 'adjust_H_atom', 'adjust_Hw_atom', 'reorder', 'condense', 'create_grid', 'join_and_reorder', 'split_slabs_by_molid',
     'save_node_state', 'load_node_state',
     'is_centrosymmetric_along_z',
@@ -301,8 +307,9 @@ __all__ = [
     'density_profile', 'rdf_frames', 'density_frames', 'msd', 'displacement_distribution',
     'find_hbonds', 'hbonds_frames', 'vacf', 'tetrahedral_rotation', 'tetrahedral_rotation_files',
     'xrd', 'occupancy_atom', 'atomic_scattering_factors', 'calculate_multiplicity', 'bragg_law',
-    'miller_planes', 'd_spacing', 'cut_miller', 'cut_planes', 'hkil_to_hkl',
+    'miller_planes', 'd_spacing', 'cut_miller', 'cut_planes', 'hkil_to_hkl', 'build_platelet',
     'build_cell', 'make_lattice', 'lattice_types',
     'cut_sphere', 'cut_cylinder',
     'make_slab',
+    'build_nucleic', 'nucleic_forms', 'nucleic_complement', 'write_nucleic_itp', 'write_nucleic_gmx',
 ]
