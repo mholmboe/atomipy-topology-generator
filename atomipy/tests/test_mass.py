@@ -1,10 +1,27 @@
 """Atomic mass table invariants (kept identical to the MATLAB atom toolbox)."""
+import ast
+import inspect
+
 import pytest
 
+import atomipy.mass as mass_module
 from atomipy.mass import mass
 
 
 MASSES = mass()
+
+
+def test_no_duplicate_symbols_in_source():
+    # A dict literal silently keeps only the last duplicate key, so check the
+    # source of mass() rather than the resulting dict.
+    tree = ast.parse(inspect.getsource(mass_module))
+    tables = [n for n in ast.walk(tree)
+              if isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "masses" for t in n.targets)
+              and isinstance(n.value, ast.Dict)]
+    assert len(tables) == 1, "expected exactly one 'masses = {...}' literal in mass.py"
+    keys = [k.value for k in tables[0].value.keys]
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    assert not dupes, f"duplicate symbols in mass table: {dupes}"
 
 
 @pytest.mark.parametrize("element", sorted(MASSES))
