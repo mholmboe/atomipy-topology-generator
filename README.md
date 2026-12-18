@@ -19,6 +19,8 @@ Powered by the [**atomipy**](https://github.com/mholmboe/atomipy) core library, 
 - **Performance Optimized**: Specifically engineered to handle large systems (tested up to 50,000+ atoms), with typical processing times between 10-15 minutes for complex minerals.
 - **Crystallographic Awareness**: Full support for both orthogonal and triclinic simulation cells with periodic boundary conditions (PBC).
 
+A GROMACS topology generated here will make `gmx grompp` note that a number of atoms "are not bound by a potential or constraint". This is expected for a mineral: the check counts only two-atom interactions, so the O-M-O and M-O-H angles that hold the metals and the bridging oxygens are not counted. It is a note rather than a warning and needs no `-maxwarn`. See the [MINFF README](https://github.com/mholmboe/minff#the-grompp-note-about-atoms-not-bound-by-a-potential).
+
 ---
 
 ## 🛠️ Technology Stack
